@@ -1,0 +1,41 @@
+name: Code Quality and Security
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Code Analysis
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Poetry
+        run: pip install poetry
+
+      - name: Install dependencies
+        run: poetry install --with dev
+
+      - name: Check code quality with Ruff
+        run: poetry run ruff check .
+
+      - name: Check code formatting
+        run: poetry run ruff format --check .
+
+      - name: Detect secrets with Gitleaks
+        uses: gitleaks/gitleaks-action@v2
