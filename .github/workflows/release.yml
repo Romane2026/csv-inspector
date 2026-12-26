@@ -1,0 +1,137 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install Poetry
+        run: pip install poetry
+
+      - name: Install dependencies
+        run: poetry install --with dev
+
+      - name: Run unit tests
+        run: poetry run pytest --junitxml=test-results.xml
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-report-python-${{ matrix.python-version }}
+          path: test-results.xml
+
+  quality:
+    name: Code Quality and Security
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Poetry
+        run: pip install poetry
+
+      - name: Install dependencies
+        run: poetry install --with dev
+
+      - name: Check code quality with Ruff
+        run: poetry run ruff check .
+
+      - name: Check code formatting
+        run: poetry run ruff format --check .
+
+      - name: Detect secrets with Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+
+  release:
+    name: Build and publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: [tests, quality]
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Poetry
+        run: pip install poetry
+
+      - name: Build package
+        run: poetry build
+
+      - name: Download test reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: test-report-python-*
+          path: test-reports
+
+      - name: Prepare release reports
+        run: |
+          mkdir -p release-assets
+          for report in test-reports/*/test-results.xml; do
+            name="$(basename "$(dirname "$report")")"
+            cp "$report" "release-assets/${name}.xml"
+          done
+
+      - name: Generate changelog
+        run: |
+          CURRENT_TAG="${GITHUB_REF_NAME}"
+          PREVIOUS_TAG="$(git describe --tags --abbrev=0 "${GITHUB_SHA}^" 2>/dev/null || true)"
+
+          if [ -n "$PREVIOUS_TAG" ]; then
+            git log --reverse "${PREVIOUS_TAG}..${CURRENT_TAG}" \
+              --pretty=format:"- %s (%h)" > CHANGELOG.md
+          else
+            git log --reverse "${CURRENT_TAG}" \
+              --pretty=format:"- %s (%h)" > CHANGELOG.md
+          fi
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            dist/* \
+            release-assets/*.xml \
+            CHANGELOG.md \
+            --title "Release $GITHUB_REF_NAME" \
+            --notes-file CHANGELOG.md
